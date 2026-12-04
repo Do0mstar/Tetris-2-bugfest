@@ -77,28 +77,36 @@ class Tetris(object):
             self.figure[x][y] = self.dings+1
 
     def Collision(self):
-        r = 0
-        for row in self.figure:
-            col=0
-            for value in row:
-                if value != 0:
-                    if col+self.figposy >= self.width:
-                        self.shift_left()
-                        self.Collision()
-                    if col+self.figposy < 0:
-                        self.shift_right()
-                        self.Collision()
-                    if r+self.figposx >= self.height:
-                        return True
-                    if self.field[r+self.figposx][col+self.figposy] != 0:
-                        return True
-                col= col + 1
-            r=r+1  
+        # Prueft nur, ob die Figur an der aktuellen Position mit Rand,
+        # Boden oder liegenden Bloecken kollidiert. Keine Seiteneffekte.
+        for r, row in enumerate(self.figure):
+            for col, value in enumerate(row):
+                if value == 0:
+                    continue
+                x = r + self.figposx
+                y = col + self.figposy
+                if y < 0 or y >= self.width:
+                    return True
+                if x < 0 or x >= self.height:
+                    return True
+                if self.field[x][y] != 0:
+                    return True
         return False
 
     def turn_block(self):
+        # Drehen mit einfachem Wall-Kick: Passt die gedrehte Figur nicht,
+        # wird sie seitlich verschoben. Klappt nichts, wird die Drehung
+        # zurueckgenommen.
+        old_figure = self.figure
+        old_posy = self.figposy
         self.figure = rotate_matrix.clockwise(self.figure)
-        self.Collision()
+        for offset in (0, -1, 1, -2, 2):
+            self.figposy = old_posy + offset
+            if not self.Collision():
+                return True
+        self.figure = old_figure
+        self.figposy = old_posy
+        return False
 
     def shift_left(self):
         self.figposy -= 1
@@ -119,36 +127,49 @@ class Tetris(object):
         self.figposx -= 1
 
     def check_rows(self):
-        del_line = 0       
-        for i in range(self.height-1,0,-1):
-            blockcount = 0
-            i=i+del_line
-            if del_line != 0:
-                if i-del_line>=0:
-                    self.field[i]=self.field[i-del_line].copy()
-                else:
-                     for count in range(self.width):
-                         self.field[i][count]=0
-            for j in range(self.width):
-                if self.field[i][j]!=0:
-                    blockcount+=1
-                if blockcount == self.width:
-                    del_line += 1
+        # Volle Reihen entfernen und oben leere Reihen nachschieben.
+        remaining = [row for row in self.field if any(v == 0 for v in row)]
+        del_line = self.height - len(remaining)
+        self.field = [[0] * self.width for _ in range(del_line)] + remaining
         self.score += del_line * self.width
         if del_line == 4:
             self.score += self.width
         return del_line
 
+    def count_holes(self):
+        # Leere Zellen, ueber denen in derselben Spalte ein Block liegt.
+        holes = 0
+        for j in range(self.width):
+            covered = False
+            for i in range(self.height):
+                if self.field[i][j] != 0:
+                    covered = True
+                elif covered:
+                    holes += 1
+        return holes
+
     def game_step(self):
+        self.lines_cleared = 0
+        self.figure_locked = False
         self.figposx += 1
         if self.Collision():
             self.figposx -= 1
             self.add_figure()
-            self.check_rows()
+            self.figure_locked = True
+            self.lines_cleared = self.check_rows()
             if self.figposx <= 0:
                 return True
             self.create_block()
+            if self.Collision():
+                # Neue Figur passt nicht mehr aufs Feld: Game Over
+                return True
         return False
+
+    # Gewichte fuer die Belohnung in AI_step
+    REWARD_LINES = [0, 10, 30, 60, 100]  # 0..4 geloeschte Reihen
+    REWARD_GAME_OVER = -20
+    REWARD_PER_NEW_HOLE = -2
+    MAX_HOLES_PENALIZED = 10  # deckelt die Strafe pro Figur
 
     def AI_step(self, action):
         if action == [1,0,0,0]:
@@ -157,12 +178,15 @@ class Tetris(object):
             self.turn_block()
         if action == [0,0,1,0]:
             self.shift_right()
-        reward = 0
+        holes_before = self.count_holes()
         done = self.game_step()
+        reward = 0
+        if self.figure_locked:
+            reward += self.REWARD_LINES[min(self.lines_cleared, 4)]
+            new_holes = self.count_holes() - holes_before
+            if new_holes > 0:
+                reward += self.REWARD_PER_NEW_HOLE * min(new_holes, self.MAX_HOLES_PENALIZED)
+        if done:
+            reward += self.REWARD_GAME_OVER
         score = self.score
         return reward, done, score
-   
-
-
-         
-
