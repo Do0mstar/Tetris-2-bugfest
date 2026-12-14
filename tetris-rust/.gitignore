@@ -1,0 +1,4 @@
+/target
+*.tmp
+# lokale Sicherung von "Von null lernen"
+model_vorher.json
